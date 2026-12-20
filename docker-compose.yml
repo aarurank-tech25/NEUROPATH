@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: neuropath-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: neuropath
+      POSTGRES_USER: neuropath
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - neuropath_pgdata:/var/lib/postgresql
+    networks:
+      - neuropath_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neuropath -d neuropath"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  neuropath_pgdata:
+
+networks:
+  neuropath_internal:
+    driver: bridge
