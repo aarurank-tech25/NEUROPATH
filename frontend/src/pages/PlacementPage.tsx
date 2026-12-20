@@ -115,27 +115,31 @@ export function PlacementPage() {
   };
 
   const loadCore = useCallback(async () => {
-    const [d, j, c, r, ats, apps, sched, mocks, tests] = await Promise.all([
-      fetchPlacementDashboard(),
-      fetchJobs({ q: jobQ, location: jobLoc, listing_type: jobType }),
-      fetchCompanies(),
-      fetchResumes(),
-      fetchAtsHistory(),
-      fetchApplications(),
-      fetchScheduledInterviews(),
-      fetchMockInterviews(),
-      fetchTechAssessments(),
-    ]);
-    setDash(d);
-    setJobs(j);
-    setCompanies(c);
-    setResumes(r);
-    if (r.length > 0 && !atsResumeId) setAtsResumeId(r[0].id);
-    setAtsHistory(ats);
-    setApplications(apps);
-    setSchedules(sched);
-    setMockSessions(mocks);
-    setAssessments(tests);
+    try {
+      const [d, j, c, r, ats, apps, sched, mocks, tests] = await Promise.all([
+        fetchPlacementDashboard(),
+        fetchJobs({ q: jobQ, location: jobLoc, listing_type: jobType }),
+        fetchCompanies(),
+        fetchResumes(),
+        fetchAtsHistory(),
+        fetchApplications(),
+        fetchScheduledInterviews(),
+        fetchMockInterviews(),
+        fetchTechAssessments(),
+      ]);
+      setDash(d);
+      setJobs(j);
+      setCompanies(c);
+      setResumes(r);
+      if (r.length > 0 && !atsResumeId) setAtsResumeId(r[0].id);
+      setAtsHistory(ats);
+      setApplications(apps);
+      setSchedules(sched);
+      setMockSessions(mocks);
+      setAssessments(tests);
+    } catch (err) {
+      flash("error", err instanceof ApiError ? err.message : "Failed to load placement data. Please refresh.");
+    }
   }, [jobQ, jobLoc, jobType, atsResumeId]);
 
   useEffect(() => {
