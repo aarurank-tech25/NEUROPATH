@@ -99,9 +99,7 @@ def get_csrf_token(
     by JavaScript running on the frontend domain.
     """
 
-    origin = request.headers.get("Origin", "").strip()
-
-    if not origin or origin not in _settings.cors_origin_list:
+    if not verify_origin_allowed(request):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Origin not allowed.",

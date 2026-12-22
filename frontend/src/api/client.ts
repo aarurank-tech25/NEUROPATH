@@ -34,11 +34,6 @@ export class ApiError extends Error {
 let csrfTokenCache: string | null = null;
 let csrfTokenRequest: Promise<string | null> | null = null;
 
-/**
- * Synchronous CSRF cookie reader.
- * The backend cookie may not be accessible from
- * JavaScript running on a different frontend domain.
- */
 export function getCsrfToken(): string | null {
   if (csrfTokenCache) {
     return csrfTokenCache;
@@ -64,10 +59,6 @@ export function getCsrfToken(): string | null {
   }
 }
 
-/**
- * Fetch the CSRF token from the backend.
- * Uses credentials so the backend receives its CSRF cookie.
- */
 async function fetchCsrfToken(): Promise<string | null> {
   if (csrfTokenCache) {
     return csrfTokenCache;
@@ -103,7 +94,6 @@ async function fetchCsrfToken(): Promise<string | null> {
       }
 
       csrfTokenCache = data.csrf_token;
-
       return csrfTokenCache;
     } catch {
       return null;
@@ -115,10 +105,6 @@ async function fetchCsrfToken(): Promise<string | null> {
   return csrfTokenRequest;
 }
 
-/**
- * Clear cached token after authentication changes
- * or a CSRF rejection.
- */
 function clearCsrfTokenCache(): void {
   csrfTokenCache = null;
 }
@@ -127,10 +113,6 @@ function clearCsrfTokenCache(): void {
 // CSRF HEADER
 // --------------------------------------------------
 
-/**
- * Attach CSRF header to state-changing requests.
- * Fail closed if the backend token cannot be retrieved.
- */
 async function attachCsrfHeader(
   headers: Headers,
   method: string,
@@ -245,9 +227,6 @@ function parseErrorDetail(
   return fallback;
 }
 
-/**
- * Read the response body only once.
- */
 async function readResponseBody(
   response: Response,
 ): Promise<unknown> {
@@ -279,10 +258,7 @@ async function attemptSessionRefresh(): Promise<boolean> {
     try {
       const headers = new Headers();
 
-      await attachCsrfHeader(
-        headers,
-        "POST",
-      );
+      await attachCsrfHeader(headers, "POST");
 
       const response = await fetch(
         `${API_BASE}/api/auth/refresh`,
@@ -290,6 +266,7 @@ async function attemptSessionRefresh(): Promise<boolean> {
           method: "POST",
           credentials: "include",
           headers,
+          cache: "no-store",
         },
       );
 
@@ -297,8 +274,6 @@ async function attemptSessionRefresh(): Promise<boolean> {
     } catch {
       return false;
     } finally {
-      // The backend rotates the CSRF cookie
-      // after a successful refresh.
       clearCsrfTokenCache();
       refreshInFlight = null;
     }
@@ -311,60 +286,105 @@ async function attemptSessionRefresh(): Promise<boolean> {
 // LOW-LEVEL API FETCH
 // --------------------------------------------------
 
-export async function apiFetch(
+async function sendApiRequest(
   path: string,
-  options: RequestInit = {},
-  allowRefresh = true,
+  options: RequestInit,
 ): Promise<Response> {
   const method = (
     options.method ?? "GET"
   ).toUpperCase();
 
-  const headers = new Headers(
-    options.headers,
-  );
+  const headers = new Headers(options.headers);
 
   if (
     options.body &&
     !(options.body instanceof FormData) &&
     !headers.has("Content-Type")
   ) {
-    headers.set(
-      "Content-Type",
-      "application/json",
-    );
+    headers.set("Content-Type", "application/json");
   }
 
-  // Login and registration issue fresh cookies.
-  // They do not require an existing CSRF token.
   if (!NO_CSRF_PATHS.has(path)) {
-    await attachCsrfHeader(
-      headers,
-      method,
-    );
+    await attachCsrfHeader(headers, method);
   }
-
-  let response: Response;
 
   try {
-    response = await fetch(
-      `${API_BASE}${path}`,
-      {
-        ...options,
-        method,
-        headers,
-        credentials: "include",
-      },
-    );
+    return await fetch(`${API_BASE}${path}`, {
+      ...options,
+      method,
+      headers,
+      credentials: "include",
+    });
   } catch {
     throw new ApiError(
       "Unable to reach the NEUROPATH server. Verify the backend is running.",
       0,
     );
   }
+}
 
-  // Clear cached CSRF token after successful
-  // authentication or logout operations.
+// --------------------------------------------------
+// CROSS-TAB SESSION COORDINATION
+// --------------------------------------------------
+
+const SESSION_REFRESH_LOCK = "neuropath-session-refresh";
+
+async function handleUnauthorized(
+  path: string,
+  options: RequestInit,
+  originalResponse: Response,
+): Promise<Response> {
+  // Fallback for browsers without Web Locks.
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.locks
+  ) {
+    const refreshed = await attemptSessionRefresh();
+
+    return refreshed
+      ? sendApiRequest(path, options)
+      : originalResponse;
+  }
+
+  return navigator.locks.request(
+    SESSION_REFRESH_LOCK,
+    async () => {
+      // Another tab may already have refreshed.
+      clearCsrfTokenCache();
+
+      const retryResponse = await sendApiRequest(
+        path,
+        options,
+      );
+
+      if (retryResponse.status !== 401) {
+        return retryResponse;
+      }
+
+      // Refresh while holding the cross-tab lock.
+      const refreshed = await attemptSessionRefresh();
+
+      if (!refreshed) {
+        return retryResponse;
+      }
+
+      // Retry with newly rotated cookies.
+      return sendApiRequest(path, options);
+    },
+  );
+}
+
+// --------------------------------------------------
+// PUBLIC API FETCH
+// --------------------------------------------------
+
+export async function apiFetch(
+  path: string,
+  options: RequestInit = {},
+  allowRefresh = true,
+): Promise<Response> {
+  const response = await sendApiRequest(path, options);
+
   if (
     response.ok &&
     RESET_CSRF_CACHE_PATHS.has(path)
@@ -372,25 +392,18 @@ export async function apiFetch(
     clearCsrfTokenCache();
   }
 
-  // Handle expired access sessions.
   if (
     response.status === 401 &&
     allowRefresh &&
     !NO_REFRESH_PATHS.has(path)
   ) {
-    const refreshed =
-      await attemptSessionRefresh();
-
-    if (refreshed) {
-      return apiFetch(
-        path,
-        options,
-        false,
-      );
-    }
+    return handleUnauthorized(
+      path,
+      options,
+      response,
+    );
   }
 
-  // Do not reuse a potentially stale CSRF token.
   if (response.status === 403) {
     clearCsrfTokenCache();
   }
@@ -412,9 +425,7 @@ export async function apiRequest<T>(
     true,
   );
 
-  const data = await readResponseBody(
-    response,
-  );
+  const data = await readResponseBody(response);
 
   if (!response.ok) {
     const message = parseErrorDetail(
@@ -422,10 +433,7 @@ export async function apiRequest<T>(
       `Request failed with status ${response.status}.`,
     );
 
-    throw new ApiError(
-      message,
-      response.status,
-    );
+    throw new ApiError(message, response.status);
   }
 
   return data as T;

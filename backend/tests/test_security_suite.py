@@ -348,10 +348,16 @@ def test_csrf_token_endpoint(
 
     assert response_bad.status_code == 403
 
-    # Missing Origin must also be rejected.
-    response_missing = client.get("/api/auth/csrf")
+    # Same-origin GET without Origin header should succeed when CSRF cookie exists.
+    response_same_origin = client.get("/api/auth/csrf")
+    assert response_same_origin.status_code == 200
+    assert response_same_origin.json()["csrf_token"] == csrf_token
+    assert response_same_origin.headers.get("Cache-Control") == "no-store"
 
-    assert response_missing.status_code == 403
+    # Missing CSRF cookie must return 401.
+    client.cookies.clear()
+    response_no_cookie = client.get("/api/auth/csrf")
+    assert response_no_cookie.status_code == 401
 
 
 # ---------------------------------------------------------------------------

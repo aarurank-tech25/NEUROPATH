@@ -60,7 +60,6 @@ describe("Frontend Cookie & CSRF Security", () => {
       },
     );
 
-    // First request fetches the CSRF token.
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     const [csrfUrl, csrfInit] = fetchMock.mock.calls[0];
@@ -69,7 +68,6 @@ describe("Frontend Cookie & CSRF Security", () => {
     expect(csrfInit.credentials).toBe("include");
     expect(csrfInit.method).toBe("GET");
 
-    // Second request performs the actual logout.
     const [logoutUrl, logoutInit] = fetchMock.mock.calls[1];
 
     expect(String(logoutUrl)).toContain("/api/auth/logout");
@@ -122,5 +120,99 @@ describe("Frontend Cookie & CSRF Security", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it("uses the cross-tab lock and refreshes the session after a 401 response", async () => {
+    const lockRequest = vi.fn(
+      async (
+        _name: string,
+        callback: () => Promise<Response>,
+      ) => callback(),
+    );
+
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: lockRequest,
+      },
+    });
+
+    const fetchMock = vi.fn()
+      // First protected request returns 401.
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            detail: "Unauthorized",
+          }),
+          { status: 401 },
+        ),
+      )
+      // Retry inside the lock also returns 401.
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            detail: "Unauthorized",
+          }),
+          { status: 401 },
+        ),
+      )
+      // Fetch CSRF token.
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            csrf_token: "refresh-csrf-token",
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+            },
+          },
+        ),
+      )
+      // Refresh succeeds.
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            message: "Session refreshed",
+          }),
+          { status: 200 },
+        ),
+      )
+      // Original protected request succeeds.
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            message: "Dashboard loaded",
+          }),
+          { status: 200 },
+        ),
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await apiRequest<{
+      message: string;
+    }>("/api/dashboard/overview");
+
+    expect(result.message).toBe("Dashboard loaded");
+
+    expect(lockRequest).toHaveBeenCalledTimes(1);
+    expect(lockRequest.mock.calls[0][0]).toBe(
+      "neuropath-session-refresh",
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    expect(String(fetchMock.mock.calls[2][0])).toContain(
+      "/api/auth/csrf",
+    );
+
+    expect(String(fetchMock.mock.calls[3][0])).toContain(
+      "/api/auth/refresh",
+    );
+
+    expect(String(fetchMock.mock.calls[4][0])).toContain(
+      "/api/dashboard/overview",
+    );
   });
 });
